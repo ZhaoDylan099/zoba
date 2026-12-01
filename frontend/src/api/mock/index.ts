@@ -54,6 +54,20 @@ function membership(tripId: UUID) {
   return m
 }
 
+/** Assigned tasks and packing items can only be checked off by their assignee (backend: require_assignee). */
+function requireAssignee(assigneeId: UUID | null | undefined) {
+  if (assigneeId != null && assigneeId !== me().user_id) {
+    throw new ApiError(403, 'Only the assigned person can check this off.')
+  }
+}
+
+function checkAssignee(tripId: UUID, assigneeId: UUID | null) {
+  if (assigneeId === null) return
+  if (!db.memberships.some((m) => m.trip_id === tripId && m.user_id === assigneeId && m.status === 'joined')) {
+    throw new ApiError(400, 'Assignee must be a member of this trip.')
+  }
+}
+
 function organizer(tripId: UUID) {
   const m = membership(tripId)
   if (m.role !== 'organizer') throw new ApiError(403, 'Only the organizer can do that.')
@@ -168,6 +182,7 @@ function syncAutoTasks(it: Itinerary) {
         title: `Book ${d.name} (Day ${day.day_index + 1}, ${s.start_ts.slice(11, 16)})`,
         due_date: due.toISOString().slice(0, 10),
         status: 'open',
+        assignee_id: null,
         destination_id: d.destination_id,
         auto_generated: true,
         booking_url: d.website,
@@ -530,16 +545,18 @@ export const mockApi: ZobaApi = {
         .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'))
     }),
 
-  addTask: (tripId, title, dueDate) =>
+  addTask: (tripId, title, dueDate, assigneeId) =>
     respond(() => {
       membership(tripId)
       if (!title.trim()) throw new ApiError(400, 'Task needs a title.')
+      checkAssignee(tripId, assigneeId)
       const task: Task = {
         task_id: newId('task'),
         trip_id: tripId,
         title: title.trim(),
         due_date: dueDate,
         status: 'open',
+        assignee_id: assigneeId,
         destination_id: null,
         auto_generated: false,
         booking_url: null,
@@ -553,6 +570,7 @@ export const mockApi: ZobaApi = {
       membership(tripId)
       const task = db.tasks.find((t) => t.task_id === taskId && t.trip_id === tripId)
       if (!task) throw new ApiError(404, 'Task not found.')
+      requireAssignee(task.assignee_id)
       task.status = status
       return task
     }),
@@ -627,6 +645,9 @@ export const mockApi: ZobaApi = {
       membership(tripId)
       const p = db.packing.find((x) => x.trip_id === tripId && x.item_id === item.item_id)
       if (!p) throw new ApiError(404, 'Item not found.')
+      // Checked against the current assignee, so one update can't reassign and check off at once.
+      if (item.packed !== p.packed) requireAssignee(p.assignee_id)
+      checkAssignee(tripId, item.assignee_id)
       Object.assign(p, item)
       return item
     }),

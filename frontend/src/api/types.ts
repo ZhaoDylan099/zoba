@@ -248,6 +248,8 @@ export interface Task {
   title: string
   due_date: ISODate | null
   status: 'open' | 'done'
+  /** null = anyone can do it; otherwise only this member can check it off */
+  assignee_id: UUID | null
   destination_id: UUID | null
   auto_generated: boolean
   booking_url: string | null
@@ -359,7 +361,7 @@ export interface ZobaApi {
 
   // Prep (F15–F17)
   listTasks(tripId: UUID): Promise<Task[]>
-  addTask(tripId: UUID, title: string, dueDate: ISODate | null): Promise<Task>
+  addTask(tripId: UUID, title: string, dueDate: ISODate | null, assigneeId: UUID | null): Promise<Task>
   setTaskStatus(tripId: UUID, taskId: UUID, status: Task['status']): Promise<Task>
   deleteTask(tripId: UUID, taskId: UUID): Promise<void>
   getCostEstimate(tripId: UUID): Promise<CostEstimate>

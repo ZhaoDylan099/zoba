@@ -416,7 +416,8 @@ export const realApi: Partial<ZobaApi> = {
 
   // Tasks and packing list ---------------------------------------------------
   listTasks: (id) => req<Task[]>('GET', `${t(id)}/tasks`),
-  addTask: (id, title, dueDate) => req<Task>('POST', `${t(id)}/tasks`, { title, due_date: dueDate }),
+  addTask: (id, title, dueDate, assigneeId) =>
+    req<Task>('POST', `${t(id)}/tasks`, { title, due_date: dueDate, assignee_id: assigneeId }),
   setTaskStatus: (id, taskId, status) => req<Task>('PATCH', `${t(id)}/tasks/${taskId}`, { status }),
   deleteTask: (id, taskId) => req<void>('DELETE', `${t(id)}/tasks/${taskId}`),
 

@@ -22,6 +22,8 @@ class TaskRead(BaseModel):
     title: str
     due_date: date | None
     status: TaskStatus
+    # None means anyone can do it; otherwise only this member can check it off.
+    assignee_id: UUID | None = None
     # Booking tasks generated from the itinerary (F15) need a booking flag the
     # destination catalog doesn't have yet, so every task is manual for now.
     destination_id: UUID | None = None
@@ -32,6 +34,7 @@ class TaskRead(BaseModel):
 class TaskCreate(BaseModel):
     title: str = Field(max_length=200)
     due_date: date | None = None
+    assignee_id: UUID | None = None
 
     _title = field_validator("title")(_strip_required)
 

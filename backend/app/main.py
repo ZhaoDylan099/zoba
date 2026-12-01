@@ -91,6 +91,12 @@ async def _apply_startup_migrations() -> None:
                 await connection.execute(
                     text("ALTER TABLE itinerary_stop ADD COLUMN IF NOT EXISTS travel_mode_from_prev TEXT")
                 )
+                await connection.execute(
+                    text(
+                        "ALTER TABLE task ADD COLUMN IF NOT EXISTS assignee_id UUID "
+                        "REFERENCES app_user(user_id) ON DELETE SET NULL"
+                    )
+                )
                 # Trips created before invite links existed get a token now.
                 missing_tokens = (
                     await connection.execute(text("SELECT trip_id FROM trip WHERE invite_token IS NULL"))

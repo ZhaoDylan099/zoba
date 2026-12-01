@@ -150,7 +150,8 @@ CREATE TABLE IF NOT EXISTS task (
     trip_id         UUID NOT NULL REFERENCES trip(trip_id) ON DELETE CASCADE,
     title           TEXT NOT NULL,
     due_date        DATE,
-    status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done'))
+    status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done')),
+    assignee_id     UUID REFERENCES app_user(user_id) ON DELETE SET NULL  -- NULL = anyone can do it
 );
 
 -- App table (backend startup migration on old volumes): a member has submitted

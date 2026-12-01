@@ -1,6 +1,8 @@
 """Trip prep endpoints: the shared task list (F15) and packing list.
 
-Any joined member can add, update, or delete items on either list.
+Any joined member can add or delete items on either list and assign them to a
+member. Only the assignee can check off an assigned task or packing item;
+unassigned ones can be checked off by anyone.
 """
 
 from uuid import UUID
@@ -25,7 +27,22 @@ router = APIRouter(prefix="/trips/{trip_id}")
 
 
 def _task_read(task: Task) -> TaskRead:
-    return TaskRead(task_id=task.id, trip_id=task.trip_id, title=task.title, due_date=task.due_date, status=task.status)
+    return TaskRead(
+        task_id=task.id,
+        trip_id=task.trip_id,
+        title=task.title,
+        due_date=task.due_date,
+        status=task.status,
+        assignee_id=task.assignee_id,
+    )
+
+
+def require_assignee(assignee_id: UUID | None, user_id: UUID) -> None:
+    """Only the assigned member may check an item off; unassigned items are open to all."""
+    if assignee_id is not None and assignee_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only the assigned person can check this off."
+        )
 
 
 def _packing_read(item: PackingItem) -> PackingItemRead:
@@ -85,7 +102,14 @@ async def create_task(
     session: AsyncSession = Depends(get_session),
 ) -> TaskRead:
     trip, _ = access
-    task = Task(trip_id=trip.id, title=payload.title, due_date=payload.due_date, status="open")
+    await _check_assignee(session, trip.id, payload.assignee_id)
+    task = Task(
+        trip_id=trip.id,
+        title=payload.title,
+        due_date=payload.due_date,
+        status="open",
+        assignee_id=payload.assignee_id,
+    )
     session.add(task)
     await session.commit()
     await session.refresh(task)
@@ -99,8 +123,9 @@ async def update_task(
     access: tuple[Trip, Membership] = Depends(get_trip_for_member),
     session: AsyncSession = Depends(get_session),
 ) -> TaskRead:
-    trip, _ = access
+    trip, membership = access
     task = await _task_or_404(session, trip.id, task_id)
+    require_assignee(task.assignee_id, membership.user_id)
     task.status = payload.status
     await session.commit()
     return _task_read(task)
@@ -155,8 +180,11 @@ async def update_packing_item(
     access: tuple[Trip, Membership] = Depends(get_trip_for_member),
     session: AsyncSession = Depends(get_session),
 ) -> PackingItemRead:
-    trip, _ = access
+    trip, membership = access
     item = await _packing_or_404(session, trip.id, item_id)
+    if payload.packed != item.packed:
+        # Checked against the current assignee, so a request can't reassign and check off at once.
+        require_assignee(item.assignee_id, membership.user_id)
     await _check_assignee(session, trip.id, payload.assignee_id)
     item.label = payload.label
     item.packed = payload.packed

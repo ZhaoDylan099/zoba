@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.preferences import _validate_preferences
+from app.api.prep import require_assignee
 from app.main import app
 from app.schemas.preferences import ComparisonCreate, PreferenceItem
 from app.schemas.prep import PackingItemCreate, PackingItemUpdate, TaskCreate, TaskUpdate
@@ -86,6 +87,22 @@ def test_task_and_packing_labels_are_trimmed_and_required() -> None:
             TaskCreate(title=blank)
         with pytest.raises(ValidationError):
             PackingItemUpdate(label=blank, packed=True)
+
+
+def test_only_the_assignee_can_check_off_an_assigned_item() -> None:
+    assignee = UUID("00000000-0000-0000-0000-0000000000a1")
+    someone_else = UUID("00000000-0000-0000-0000-0000000000b2")
+    require_assignee(assignee, assignee)  # the assignee may
+    require_assignee(None, someone_else)  # unassigned: anyone may
+    with pytest.raises(HTTPException) as exc:
+        require_assignee(assignee, someone_else)
+    assert exc.value.status_code == 403
+
+
+def test_tasks_accept_an_optional_assignee() -> None:
+    assignee = UUID("00000000-0000-0000-0000-0000000000a1")
+    assert TaskCreate(title="Book tickets").assignee_id is None
+    assert TaskCreate(title="Book tickets", assignee_id=assignee).assignee_id == assignee
 
 
 def test_task_status_is_open_or_done() -> None:

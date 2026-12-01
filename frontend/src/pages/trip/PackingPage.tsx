@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../../api'
 import type { PackingItem, UUID } from '../../api'
+import { useAuth } from '../../auth/AuthContext'
 import { Avatar, Button, Card, CardHeader, EmptyState, ErrorBox, Input, Loading, PageHeader, Select } from '../../components/ui'
 import { cx } from '../../lib/cx'
 import { useAction, useAsync } from '../../hooks/useAsync'
@@ -10,6 +11,7 @@ import { useTrip } from '../../layouts/TripContext'
 
 export default function PackingPage() {
   const { trip, members, memberName } = useTrip()
+  const { user } = useAuth()
   const { data, error, reload, setData } = useAsync(() => api.listPacking(trip.trip_id), [trip.trip_id])
   const [label, setLabel] = useState('')
   const [assignee, setAssignee] = useState<UUID | ''>('')
@@ -38,7 +40,16 @@ export default function PackingPage() {
     <ul className="divide-y divide-stone-100">
       {items.map((i) => (
         <li key={i.item_id} className="flex items-center gap-3 px-4 py-2.5">
-          <input type="checkbox" className="size-4 accent-brand-600" checked={i.packed} onChange={() => update.run({ ...i, packed: !i.packed })} aria-label={`Packed ${i.label}`} />
+          <input
+            type="checkbox"
+            className="size-4 accent-brand-600 disabled:cursor-not-allowed disabled:opacity-50"
+            checked={i.packed}
+            onChange={() => update.run({ ...i, packed: !i.packed })}
+            // Only the assignee can check off a shared item; "everyone brings" items are open to all.
+            disabled={i.assignee_id !== null && i.assignee_id !== user?.user_id}
+            title={i.assignee_id !== null && i.assignee_id !== user?.user_id ? `Only ${memberName(i.assignee_id)} can check this off` : undefined}
+            aria-label={`Packed ${i.label}`}
+          />
           <span className={cx('flex-1 text-sm', i.packed && 'text-stone-400 line-through')}>{i.label}</span>
           {i.assignee_id && (
             <span className="flex items-center gap-1.5 text-xs text-stone-500">

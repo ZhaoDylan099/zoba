@@ -61,7 +61,7 @@ export const tripSummaries: TripSummary[] = [
 export const prefConfig: PreferenceConfig = { point_budget: 100, point_cap: 40, target_comparisons: 10 }
 
 export const tasks: Task[] = [
-  { task_id: 'k1', trip_id: 't1', title: 'Book museum', due_date: null, status: 'open', destination_id: 'd1', auto_generated: true, booking_url: null },
+  { task_id: 'k1', trip_id: 't1', title: 'Book museum', due_date: null, status: 'open', assignee_id: null, destination_id: 'd1', auto_generated: true, booking_url: null },
 ]
 
 // ---- Itinerary ----

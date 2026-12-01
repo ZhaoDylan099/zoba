@@ -215,6 +215,10 @@ class Task(Base):
     title: Mapped[str] = mapped_column(String, nullable=False)
     due_date: Mapped[date | None] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'open'"))
+    # NULL means anyone can do it; otherwise only this member can check it off.
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("app_user.user_id", ondelete="SET NULL")
+    )
 
 
 class PackingItem(Base):

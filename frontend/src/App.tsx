@@ -4,10 +4,10 @@ import { useAuth } from './auth/AuthContext'
 import { Loading } from './components/ui'
 import AppShell from './layouts/AppShell'
 import TripLayout from './layouts/TripLayout'
+import HomePage from './pages/HomePage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import JoinPage from './pages/JoinPage'
-import TripsPage from './pages/TripsPage'
 import NewTripPage from './pages/NewTripPage'
 import OverviewPage from './pages/trip/OverviewPage'
 import PreferencesPage from './pages/trip/PreferencesPage'
@@ -36,14 +36,7 @@ export default function App() {
       <Route path="/register" element={<RegisterPage />} />
       <Route element={<AppShell />}>
         <Route path="/join/:token" element={<JoinPage />} />
-        <Route
-          path="/"
-          element={
-            <RequireAuth>
-              <TripsPage />
-            </RequireAuth>
-          }
-        />
+        <Route path="/" element={<HomePage />} />
         <Route
           path="/trips/new"
           element={

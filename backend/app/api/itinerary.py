@@ -43,7 +43,13 @@ from app.services.scheduler import (
     schedule_trip,
     visit_minutes,
 )
-from app.services.routing import RoutedEstimator, RoutingUnavailable, build_estimator, fetch_route_shapes
+from app.services.routing import (
+    UNREACHABLE_MINUTES,
+    RoutedEstimator,
+    RoutingUnavailable,
+    build_estimator,
+    fetch_route_shapes,
+)
 from app.services.candidate_scoring import apply_group_scores
 from app.services.scheduler_cpsat import SolverUnavailable, schedule_trip_cpsat
 from app.services.solver_comparison import compare
@@ -352,6 +358,44 @@ async def _read_itinerary(session: AsyncSession, trip: Trip) -> ItineraryRead | 
     )
 
 
+FAR_HOME_BASE_MINUTES = 90
+"""Travel this long to the nearest place means the home base is outside the city, not that the day is short."""
+
+
+def _hours(minutes: int) -> str:
+    return f"{minutes} min" if minutes < 60 else f"{minutes / 60:.1f} h".replace(".0 h", " h")
+
+
+def nothing_fits_reason(
+    *,
+    city_name: str,
+    day_minutes: int,
+    shortest_visit: int,
+    nearest_travel: int,
+) -> str:
+    """Explain, in the organizer's terms, why the solver could place no stop at all."""
+    if nearest_travel >= UNREACHABLE_MINUTES:
+        return (
+            f"No place in {city_name} can be reached from your home base by walking, transit or taxi. "
+            "Check that the home base in Trip settings is in or near the city."
+        )
+    if nearest_travel + shortest_visit > day_minutes:
+        if nearest_travel >= FAR_HOME_BASE_MINUTES:
+            return (
+                f"Your home base is about {_hours(nearest_travel)} from the nearest place in {city_name}, "
+                "too far to fit any visit into a day. Check that the home base in Trip settings is in or near the city."
+            )
+        return (
+            f"The daily hours give only {_hours(day_minutes)} per day, not enough to get to a place "
+            f"({_hours(nearest_travel)} away) and visit it (at least {_hours(shortest_visit)}). "
+            "Widen the daily start and end times in Trip settings."
+        )
+    return (
+        "None of the places' opening hours line up with the trip's dates and daily hours. "
+        "Try wider daily hours or different dates in Trip settings."
+    )
+
+
 @router.post("/itinerary", response_model=ItineraryRead, status_code=status.HTTP_201_CREATED)
 async def generate_itinerary(
     payload: GenerateItineraryRequest | None = None,
@@ -425,7 +469,64 @@ async def generate_itinerary(
     await session.commit()
 
     response = await _read_itinerary(session, trip)
-    assert response is not None  # we just wrote the stops
+    if response is None:
+        # Nothing fit at all (e.g. home base far from the city, or a very short day).
+        # Say why instead of failing; there are no stops to store.
+        city_name = await session.scalar(
+            text("SELECT name FROM city WHERE city_id = :city_id"), {"city_id": trip.city_id}
+        )
+        day_minutes = solver_kwargs["day_end_minute"] - solver_kwargs["day_start_minute"]
+        travel_from_home = [estimate(home, candidate.location) for candidate in candidates]
+        reason = nothing_fits_reason(
+            city_name=city_name or trip.city_id,
+            day_minutes=day_minutes,
+            shortest_visit=min(candidate.duration_min for candidate in candidates),
+            nearest_travel=min(travel_from_home),
+        )
+        # Enough detail to diagnose from the server log without access to the database.
+        logger.warning(
+            "Nothing fit for trip %s (solver=%s): %d candidates, %d reachable from home, "
+            "travel from home min/median %s/%s min, day %d min (%s-%s), %d days, %d locked, "
+            "scores min/max %.3f/%.3f, %d with opening hours, reason=%r",
+            trip.id,
+            options.solver,
+            len(candidates),
+            sum(minutes < UNREACHABLE_MINUTES for minutes in travel_from_home),
+            min(travel_from_home),
+            sorted(travel_from_home)[len(travel_from_home) // 2],
+            day_minutes,
+            trip.daily_start_time,
+            trip.daily_end_time,
+            len(days),
+            len(locked),
+            min(candidate.score for candidate in candidates),
+            max(candidate.score for candidate in candidates),
+            sum(bool(candidate.windows) for candidate in candidates),
+            reason,
+        )
+        min_utility, top_picks = _fairness(
+            set(), await _member_points(session, trip.id), await _joined_members(session, trip.id)
+        )
+        return ItineraryRead(
+            trip_id=trip.id,
+            solver=options.solver,
+            generated_at=trip.itinerary_generated_at,
+            days=[ItineraryDayRead(day_index=index, date=day, stops=[]) for index, day in enumerate(days)],
+            unscheduled=[
+                UnscheduledRead(destination_id=candidate.destination_id, reason=reason) for candidate in candidates
+            ],
+            top_picks=top_picks,
+            conflicts=[reason],
+            metrics=SolverMetricsRead(
+                solver=options.solver,
+                runtime_ms=runtime_ms,
+                group_score=0.0,
+                min_member_utility=min_utility,
+                stops_scheduled=0,
+                travel_min_total=0,
+                feasible=False,
+            ),
+        )
 
     names = {candidate.destination_id: candidate.name for candidate in candidates}
     response.unscheduled = [

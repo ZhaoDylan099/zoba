@@ -1,4 +1,7 @@
 .env
+# Any other env file (.env.production, .env.local, ...) may hold real secrets.
+.env.*
+!.env.example
 __pycache__/
 *.py[cod]
 .pytest_cache/

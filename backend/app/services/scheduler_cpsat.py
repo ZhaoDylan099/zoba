@@ -35,6 +35,7 @@ different goal.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -54,12 +55,25 @@ from app.services.scheduler import (
 SCORE_SCALE = 1000
 """CP-SAT is integral; scores are floats. Scale, round, and divide back out."""
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_TIME_LIMIT_SECONDS = 10.0
 
 DEFAULT_WORKERS = max(1, int(os.environ.get("CPSAT_WORKERS", "8")))
 """Parallel search workers. Each one keeps its own copy of the model, so memory
 grows with this (8 workers add ~250 MB on a week-long trip). Set CPSAT_WORKERS=1
 or 2 on small hosts, e.g. a 512 MB free tier."""
+
+DEFAULT_PRESOLVE = os.environ.get("CPSAT_PRESOLVE", "true").lower() not in ("0", "false", "no", "off")
+"""CP-SAT simplifies the model before searching. On a fast CPU that pays off; on a
+slow one (0.1 vCPU free hosts) it can use the whole time limit, so the search never
+starts. Measured at 0.1 CPU, 4-day Chicago trip: presolve on found nothing, off
+returned a plan 5-6% better than greedy. Set CPSAT_PRESOLVE=false on such hosts."""
+
+DEFAULT_MAX_CANDIDATES = max(0, int(os.environ.get("CPSAT_MAX_CANDIDATES", "0")))
+"""Give CP-SAT only the best-scored N places (0 = all). The model has a route choice
+between every pair of places on every day, so it grows with N squared; ~30 is plenty
+for a week and lets a slow CPU prove optimality. Places left out stay "unscheduled"."""
 
 
 class SolverUnavailable(RuntimeError):
@@ -91,6 +105,89 @@ class CpSatResult:
         if self.objective <= 0:
             return 0.0 if self.best_bound <= 0 else 1.0
         return max(0.0, (self.best_bound - self.objective) / self.objective)
+
+
+GREEDY_FALLBACK = "GREEDY_FALLBACK"
+"""Status reported when CP-SAT found nothing in time and the greedy plan was used."""
+
+
+def _with_unscheduled(itinerary: Itinerary, pool: Sequence[Candidate]) -> Itinerary:
+    """The same plan, listing every candidate it doesn't visit (including ones trimmed by the cap)."""
+    visited = {stop.destination_id for stop in itinerary.stops}
+    return Itinerary(
+        stops=itinerary.stops,
+        unscheduled=tuple(c.destination_id for c in pool if c.destination_id not in visited),
+        total_score=itinerary.total_score,
+    )
+
+
+def _add_complete_hint(
+    model,
+    *,
+    seed: Itinerary,
+    pool: Sequence[Candidate],
+    n_days: int,
+    day_start_minute: int,
+    visit,
+    start,
+    depot_vars,
+    first_vars,
+    last_vars,
+    arc_vars,
+    pick_vars,
+    before_vars,
+) -> None:
+    """Hint every decision variable from the greedy plan."""
+    index_of = {c.destination_id: i for i, c in enumerate(pool)}
+    order: dict[int, list[tuple[int, int]]] = {d: [] for d in range(n_days)}  # day -> [(start, i)]
+    for stop in seed.stops:
+        i = index_of.get(stop.destination_id)
+        if stop.locked or i is None or not 0 <= stop.day_index < n_days:
+            continue
+        order[stop.day_index].append((stop.start_minute, i))
+
+    starts: dict[tuple[int, int], int] = {}
+    for d in range(n_days):
+        sequence = [i for _, i in sorted(order[d])]
+        starts.update({(d, i): minute for minute, i in order[d]})
+        visited = set(sequence)
+        model.AddHint(depot_vars[d], 0 if sequence else 1)
+        for i in range(len(pool)):
+            model.AddHint(visit[d][i], 1 if i in visited else 0)
+            model.AddHint(first_vars[(d, i)], 1 if sequence and sequence[0] == i else 0)
+            model.AddHint(last_vars[(d, i)], 1 if sequence and sequence[-1] == i else 0)
+        consecutive = set(zip(sequence, sequence[1:]))
+        for (day, i, j), arc in arc_vars.items():
+            if day == d:
+                model.AddHint(arc, 1 if (i, j) in consecutive else 0)
+        for i in range(len(pool)):
+            minute = starts.get((d, i))
+            chosen_window = False
+            for pick, low, high in pick_vars.get((d, i), []):
+                fits = (
+                    minute is not None
+                    and not chosen_window
+                    and low <= minute
+                    and minute + pool[i].duration_min <= high
+                )
+                model.AddHint(pick, 1 if fits else 0)
+                chosen_window = chosen_window or fits
+            if minute is not None:
+                model.AddHint(start[d][i], minute)
+
+    # Unvisited places still carry a start variable; on days with a pinned stop
+    # it must sit on one side of it, so hint a side and a start that satisfy that.
+    for day, i, before, busy_from, busy_to in before_vars:
+        minute = starts.get((day, i))
+        duration = pool[i].duration_min
+        if minute is not None:
+            model.AddHint(before, 1 if minute + duration <= busy_from else 0)
+        elif day_start_minute + duration <= busy_from:
+            model.AddHint(before, 1)
+            model.AddHint(start[day][i], day_start_minute)
+        else:
+            model.AddHint(before, 0)
+            model.AddHint(start[day][i], busy_to)
 
 
 def _require_ortools():
@@ -130,6 +227,8 @@ def solve_trip(
     time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS,
     workers: int = DEFAULT_WORKERS,
     warm_start: bool = True,
+    presolve: bool = DEFAULT_PRESOLVE,
+    max_candidates: int = DEFAULT_MAX_CANDIDATES,
 ) -> CpSatResult:
     """Build an itinerary with CP-SAT. Same inputs as ``schedule_trip``."""
     cp_model = _require_ortools()
@@ -143,6 +242,9 @@ def solve_trip(
 
     pool = [c for c in candidates if c.destination_id not in pinned]
     pool.sort(key=lambda c: (-c.score, c.name, str(c.destination_id)))
+    all_pool = pool
+    if max_candidates:
+        pool = pool[:max_candidates]
 
     if not pool and not locked_stops:
         return CpSatResult(Itinerary(), "OPTIMAL", 0.0, 0.0, 0.0)
@@ -152,6 +254,15 @@ def solve_trip(
     matrix = _travel_matrix(home_base, pool, estimator)
 
     model = cp_model.CpModel()
+
+    # Handles on every decision variable, so the greedy plan can be given to the
+    # solver as a COMPLETE hint (see "WARM START" below).
+    depot_vars: dict[int, object] = {}
+    first_vars: dict[tuple[int, int], object] = {}
+    last_vars: dict[tuple[int, int], object] = {}
+    arc_vars: dict[tuple[int, int, int], object] = {}
+    pick_vars: dict[tuple[int, int], list[tuple[object, int, int]]] = {}
+    before_vars: list[tuple[int, int, object, int, int]] = []
 
     # visit[d][i] - candidate i is visited on day d
     visit = [[model.NewBoolVar(f"v_{d}_{i}") for i in range(n)] for d in range(n_days)]
@@ -166,6 +277,7 @@ def solve_trip(
         arcs = []
         # Depot self-loop lets a day be empty.
         depot_unused = model.NewBoolVar(f"depot_unused_{d}")
+        depot_vars[d] = depot_unused
         arcs.append((0, 0, depot_unused))
 
         for i, candidate in enumerate(pool):
@@ -192,6 +304,7 @@ def solve_trip(
                     model.Add(start[d][i] >= low).OnlyEnforceIf(pick)
                     model.Add(start[d][i] + duration <= high).OnlyEnforceIf(pick)
                     picks.append(pick)
+                    pick_vars.setdefault((d, i), []).append((pick, low, high))
                 if not picks:
                     model.Add(visit[d][i] == 0)
                 else:
@@ -200,12 +313,14 @@ def solve_trip(
 
             # Leaving home base for the first stop of the day.
             first = model.NewBoolVar(f"first_{d}_{i}")
+            first_vars[(d, i)] = first
             arcs.append((0, node, first))
             model.Add(start[d][i] >= day_start_minute + matrix[0][node]).OnlyEnforceIf(first)
             model.AddImplication(first, visit[d][i])
 
             # Ending the day after this stop.
             last = model.NewBoolVar(f"last_{d}_{i}")
+            last_vars[(d, i)] = last
             arcs.append((node, 0, last))
             model.AddImplication(last, visit[d][i])
 
@@ -215,6 +330,7 @@ def solve_trip(
                 if i == j:
                     continue
                 arc = model.NewBoolVar(f"a_{d}_{i}_{j}")
+                arc_vars[(d, i, j)] = arc
                 arcs.append((i + 1, j + 1, arc))
                 model.Add(
                     start[d][j] >= start[d][i] + pool[i].duration_min + matrix[i + 1][j + 1]
@@ -240,6 +356,7 @@ def solve_trip(
         busy_to = stop.start_minute + stop.duration_min
         for i, candidate in enumerate(pool):
             before = model.NewBoolVar(f"pre_{stop.day_index}_{i}")
+            before_vars.append((stop.day_index, i, before, busy_from, busy_to))
             model.Add(start[stop.day_index][i] + candidate.duration_min <= busy_from).OnlyEnforceIf(before)
             model.Add(start[stop.day_index][i] >= busy_to).OnlyEnforceIf(before.Not())
 
@@ -253,48 +370,70 @@ def solve_trip(
 
     # WARM START
     # ----------
-    # Hand CP-SAT the greedy solution as a starting hint. Without it the
-    # search begins from nothing and, on instances past roughly 40
-    # candidates, spends its whole time budget before reaching a solution as
-    # good as the one the heuristic produced in under a millisecond. With the
-    # hint, CP-SAT starts from greedy's answer and can only improve on it, so
-    # the comparison measures what search actually adds rather than how long
-    # it takes to catch up. An infeasible hint is discarded by the solver, so
-    # this is safe even if the two models ever drift apart.
+    # The greedy plan is always computed: it seeds the search and it is the
+    # fallback when the search finds nothing in time.
+    #
+    # It is handed to CP-SAT as a COMPLETE hint: not only which places are
+    # visited and when, but the route order (circuit arcs), first/last stops,
+    # which opening window each visit uses, and the side of any pinned stop.
+    # With a partial hint CP-SAT must search just to rebuild greedy's answer,
+    # which on a slow CPU (0.1 vCPU on a free host) takes longer than the time
+    # limit, so it returned nothing. A complete, feasible hint is accepted as
+    # the first solution immediately, and the remaining time goes to improving it.
+    seed = schedule_trip(
+        pool,
+        days=days,
+        day_start_minute=day_start_minute,
+        day_end_minute=day_end_minute,
+        home_base=home_base,
+        travel=estimator,
+        locked=locked_stops,
+    )
+    # What plain greedy achieves on ALL candidates: the floor the optimizer must beat.
+    baseline = seed if pool is all_pool else schedule_trip(
+        all_pool,
+        days=days,
+        day_start_minute=day_start_minute,
+        day_end_minute=day_end_minute,
+        home_base=home_base,
+        travel=estimator,
+        locked=locked_stops,
+    )
     if warm_start:
-        seed = schedule_trip(
-            pool,
-            days=days,
+        _add_complete_hint(
+            model,
+            seed=seed,
+            pool=pool,
+            n_days=n_days,
             day_start_minute=day_start_minute,
-            day_end_minute=day_end_minute,
-            home_base=home_base,
-            travel=estimator,
-            locked=locked_stops,
+            visit=visit,
+            start=start,
+            depot_vars=depot_vars,
+            first_vars=first_vars,
+            last_vars=last_vars,
+            arc_vars=arc_vars,
+            pick_vars=pick_vars,
+            before_vars=before_vars,
         )
-        index_of = {c.destination_id: i for i, c in enumerate(pool)}
-        seeded: dict[tuple[int, int], int] = {}
-        for stop in seed.stops:
-            if stop.locked:
-                continue
-            i = index_of.get(stop.destination_id)
-            if i is not None and 0 <= stop.day_index < n_days:
-                seeded[(stop.day_index, i)] = stop.start_minute
-
-        for d in range(n_days):
-            for i in range(n):
-                chosen = (d, i) in seeded
-                model.AddHint(visit[d][i], 1 if chosen else 0)
-                if chosen:
-                    model.AddHint(start[d][i], seeded[(d, i)])
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_seconds
     solver.parameters.num_search_workers = workers
+    solver.parameters.cp_model_presolve = presolve
     status = solver.Solve(model)
 
     status_name = solver.StatusName(status)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return CpSatResult(Itinerary(), status_name, 0.0, 0.0, solver.WallTime())
+        # No solution in time (or the hint was rejected): greedy is the safety net,
+        # as the scheduler module promises. Never return an empty plan for this.
+        logger.warning(
+            "CP-SAT found no solution (%s) in %.1fs with %d worker(s); using the greedy plan (%d stops)",
+            status_name, solver.WallTime(), workers, len(baseline.stops),
+        )
+        return CpSatResult(
+            _with_unscheduled(baseline, all_pool), GREEDY_FALLBACK, baseline.total_score,
+            baseline.total_score, solver.WallTime(),
+        )
 
     stops: list[ScheduledStop] = []
     for d in range(n_days):
@@ -353,9 +492,21 @@ def solve_trip(
     scheduled_ids = {stop.destination_id for stop in stops}
     itinerary = Itinerary(
         stops=tuple(stops),
-        unscheduled=tuple(c.destination_id for c in pool if c.destination_id not in scheduled_ids),
+        unscheduled=tuple(c.destination_id for c in all_pool if c.destination_id not in scheduled_ids),
         total_score=sum(stop.score for stop in stops),
     )
+
+    if itinerary.total_score < baseline.total_score - 1e-9:
+        # Without presolve's bookkeeping the solver can stop on a solution worse
+        # than the hint. The optimizer must never do worse than the heuristic.
+        logger.warning(
+            "CP-SAT result (%.3f, %s) is worse than greedy (%.3f); using the greedy plan",
+            itinerary.total_score, status_name, baseline.total_score,
+        )
+        return CpSatResult(
+            _with_unscheduled(baseline, all_pool), GREEDY_FALLBACK, baseline.total_score,
+            solver.BestObjectiveBound() / SCORE_SCALE, solver.WallTime(),
+        )
 
     return CpSatResult(
         itinerary=itinerary,

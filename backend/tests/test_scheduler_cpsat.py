@@ -229,3 +229,68 @@ def test_warm_start_hint_produces_a_feasible_itinerary():
     for stop in result.itinerary.stops:
         assert NINE_AM <= stop.start_minute
         assert stop.end_minute <= SIX_PM
+
+
+# ---------------------------------------------------------------------------
+# Slow hosts: greedy fallback, never worse than greedy, candidate cap
+# ---------------------------------------------------------------------------
+
+
+def _week_of_places(n=40):
+    """Spread-out places, some with opening hours, like a real city catalogue."""
+    out = []
+    for i in range(1, n + 1):
+        lat = HOME[0] + (i % 7) * 0.01
+        lon = HOME[1] + (i // 7) * 0.01
+        windows = (OpeningWindow(weekday=0, open_min=10 * 60, close_min=17 * 60),) if i % 3 == 0 else ()
+        out.append(place(i, f"Place {i:02d}", score=(i * 37 % 100) / 100, duration=60 + (i % 4) * 30,
+                         location=(lat, lon), windows=windows))
+    return out
+
+
+def _greedy(candidates, days):
+    from app.services.scheduler import straight_line_estimator
+    return schedule_trip(candidates, days=list(days), day_start_minute=NINE_AM, day_end_minute=SIX_PM,
+                         home_base=HOME, travel=straight_line_estimator())
+
+
+def test_timeout_without_a_solution_falls_back_to_greedy():
+    from app.services.scheduler import straight_line_estimator
+    from app.services.scheduler_cpsat import GREEDY_FALLBACK
+
+    candidates = _week_of_places()
+    days = (MONDAY, TUESDAY)
+    result = solve_trip(candidates, days=list(days), day_start_minute=NINE_AM, day_end_minute=SIX_PM,
+                        home_base=HOME, travel=straight_line_estimator(), time_limit_seconds=0.001, workers=1)
+
+    greedy = _greedy(candidates, days)
+    assert result.itinerary.stops, "an optimized request must never come back empty"
+    if result.status == GREEDY_FALLBACK:
+        assert [s.destination_id for s in result.itinerary.stops] == [s.destination_id for s in greedy.stops]
+    assert result.itinerary.total_score >= greedy.total_score - 1e-9
+
+
+@pytest.mark.parametrize("presolve", [True, False])
+def test_optimized_is_never_worse_than_greedy(presolve):
+    from app.services.scheduler import straight_line_estimator
+
+    candidates = _week_of_places()
+    days = (MONDAY, TUESDAY)
+    result = solve_trip(candidates, days=list(days), day_start_minute=NINE_AM, day_end_minute=SIX_PM,
+                        home_base=HOME, travel=straight_line_estimator(), time_limit_seconds=2, workers=1,
+                        presolve=presolve)
+
+    assert result.itinerary.total_score >= _greedy(candidates, days).total_score - 1e-9
+
+
+def test_candidate_cap_still_lists_every_unvisited_place():
+    from app.services.scheduler import straight_line_estimator
+
+    candidates = _week_of_places()
+    result = solve_trip(candidates, days=[MONDAY], day_start_minute=NINE_AM, day_end_minute=SIX_PM,
+                        home_base=HOME, travel=straight_line_estimator(), time_limit_seconds=2, workers=1,
+                        max_candidates=10)
+
+    visited = {s.destination_id for s in result.itinerary.stops}
+    assert visited | set(result.itinerary.unscheduled) == {c.destination_id for c in candidates}
+    assert not visited & set(result.itinerary.unscheduled)

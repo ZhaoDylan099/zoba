@@ -404,6 +404,7 @@ async def generate_itinerary(
     )
 
     await session.execute(delete(ItineraryStop).where(ItineraryStop.trip_id == trip.id))
+    await session.execute(text("DELETE FROM itinerary_route WHERE trip_id = :trip_id"), {"trip_id": trip.id})
     for stop in itinerary.stops:
         minutes, mode = legs[(stop.day_index, stop.seq)]
         session.add(
@@ -462,6 +463,14 @@ async def read_itinerary_routes(
     network, taxi and transit on the street network).
     """
     trip, _ = trip_and_membership
+    stored = await session.scalar(
+        text("SELECT legs FROM itinerary_route WHERE trip_id = :trip_id"), {"trip_id": trip.id}
+    )
+    if stored is not None:
+        # Computed earlier for this exact itinerary (regenerating clears it): no routing call.
+        legs_json = json.loads(stored) if isinstance(stored, str) else stored
+        return [RouteLegRead.model_validate(leg) for leg in legs_json]
+
     itinerary = await _read_itinerary(session, trip)  # also fills in any missing leg modes
     if itinerary is None:
         return []
@@ -520,7 +529,7 @@ async def read_itinerary_routes(
             detail="Route lines are unavailable right now (routing service unreachable). Try again shortly.",
         ) from exc
 
-    return [
+    result = [
         RouteLegRead(
             day_index=leg["day_index"],
             seq=leg["seq"],
@@ -532,6 +541,15 @@ async def read_itinerary_routes(
         )
         for leg, shape in zip(legs, shapes)
     ]
+    await session.execute(
+        text(
+            "INSERT INTO itinerary_route (trip_id, legs) VALUES (:trip_id, CAST(:legs AS JSONB)) "
+            "ON CONFLICT (trip_id) DO UPDATE SET legs = EXCLUDED.legs, computed_at = now()"
+        ),
+        {"trip_id": trip.id, "legs": json.dumps([leg.model_dump(mode="json") for leg in result])},
+    )
+    await session.commit()
+    return result
 
 
 @router.put("/itinerary/stops/{destination_id}/lock", response_model=ItineraryRead)

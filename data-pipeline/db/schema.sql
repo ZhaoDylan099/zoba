@@ -60,6 +60,14 @@ CREATE TABLE IF NOT EXISTS destination_hours (
     PRIMARY KEY (destination_id, weekday, open_min)
 );
 
+-- Street shapes of each trip's current itinerary legs (JSON list of RouteLegRead),
+-- computed once from OSRM and cleared whenever the itinerary is regenerated.
+CREATE TABLE IF NOT EXISTS itinerary_route (
+    trip_id         UUID PRIMARY KEY,
+    legs            JSONB NOT NULL,
+    computed_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Cached travel times (OSRM / OTP), consumed by the solver.
 CREATE TABLE IF NOT EXISTS travel_time (
     origin_id       UUID NOT NULL REFERENCES destination(destination_id) ON DELETE CASCADE,

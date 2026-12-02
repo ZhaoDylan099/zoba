@@ -35,6 +35,7 @@ different goal.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -54,6 +55,11 @@ SCORE_SCALE = 1000
 """CP-SAT is integral; scores are floats. Scale, round, and divide back out."""
 
 DEFAULT_TIME_LIMIT_SECONDS = 10.0
+
+DEFAULT_WORKERS = max(1, int(os.environ.get("CPSAT_WORKERS", "8")))
+"""Parallel search workers. Each one keeps its own copy of the model, so memory
+grows with this (8 workers add ~250 MB on a week-long trip). Set CPSAT_WORKERS=1
+or 2 on small hosts, e.g. a 512 MB free tier."""
 
 
 class SolverUnavailable(RuntimeError):
@@ -122,7 +128,7 @@ def solve_trip(
     travel: TravelEstimator,
     locked: Iterable[LockedStop] = (),
     time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS,
-    workers: int = 8,
+    workers: int = DEFAULT_WORKERS,
     warm_start: bool = True,
 ) -> CpSatResult:
     """Build an itinerary with CP-SAT. Same inputs as ``schedule_trip``."""

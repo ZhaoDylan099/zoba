@@ -59,6 +59,15 @@ _APP_TABLES_DDL = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS packing_item_trip_idx ON packing_item (trip_id)",
+    # Street shapes of the current itinerary's legs, so the map never needs the
+    # routing service again after the first time (restarts, new logins).
+    """
+    CREATE TABLE IF NOT EXISTS itinerary_route (
+        trip_id     UUID PRIMARY KEY REFERENCES trip(trip_id) ON DELETE CASCADE,
+        legs        JSONB NOT NULL,
+        computed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
 )
 
 

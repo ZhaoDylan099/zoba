@@ -20,6 +20,14 @@ services:
       # 2 workers 480 MiB, 8 workers (the default) 606 MiB, which would be killed.
       - key: CPSAT_WORKERS
         value: "1"
+      # The free plan has ~0.1 CPU. Measured on a 4-day Chicago trip at 0.1 CPU:
+      # default settings found no plan in the 10 s limit; presolve off + the top 30
+      # places returned a plan 5-6% better than greedy (and proved 7-day trips optimal).
+      # If the optimizer still finds nothing, it falls back to the greedy plan.
+      - key: CPSAT_PRESOLVE
+        value: "false"
+      - key: CPSAT_MAX_CANDIDATES
+        value: "30"
       # Optional: point these at a self-hosted OSRM to avoid public-server rate limits.
       # - key: ROUTING_FOOT_URL
       #   value: https://osrm.example.com/foot

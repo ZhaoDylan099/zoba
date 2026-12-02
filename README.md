@@ -77,6 +77,14 @@ deep links like `/trips/<id>/itinerary`.
   `CPSAT_WORKERS=1` (peak 437 MiB). If you need more headroom (several
   optimized solves at once), use a free host with more memory, e.g. an Oracle
   Cloud "Always Free" VM running `docker compose`.
+- It also has only **~0.1 CPU**. With default settings the "Optimized" solver
+  found no plan within its 10 s limit there (measured with
+  `backend/scripts/bench_slow_cpu.py` under `docker run --cpus 0.1`), so
+  `render.yaml` sets `CPSAT_PRESOLVE=false` and `CPSAT_MAX_CANDIDATES=30`. At
+  0.1 CPU that beats greedy by 4-12% on 2-4 day trips. Whatever the host, the
+  optimizer never returns less than the "Fast" (greedy) plan: if it finds
+  nothing in time, or something worse, it returns the greedy plan and logs
+  `GREEDY_FALLBACK`.
 - Neon's free database scales to zero when idle and wakes on the next query.
 - Route lines come from the free public OSRM servers, which rate-limit heavy
   use. Computed shapes are saved in the database, so each itinerary only

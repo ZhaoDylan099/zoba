@@ -1,0 +1,27 @@
+# Render Blueprint for the Zoba backend (free plan).
+# Render dashboard → New → Blueprint → pick this repo. See README "Deploy for free".
+services:
+  - type: web
+    name: zoba-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      # Neon DIRECT (not "pooled") connection string in SQLAlchemy asyncpg form:
+      # postgresql+asyncpg://USER:PASSWORD@HOST/DBNAME?ssl=require
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      # The free plan has 512 MB. Measured peaks on a 7-day trip: 1 worker 437 MiB,
+      # 2 workers 480 MiB, 8 workers (the default) 606 MiB, which would be killed.
+      - key: CPSAT_WORKERS
+        value: "1"
+      # Optional: point these at a self-hosted OSRM to avoid public-server rate limits.
+      # - key: ROUTING_FOOT_URL
+      #   value: https://osrm.example.com/foot
+      # - key: ROUTING_CAR_URL
+      #   value: https://osrm.example.com/car
